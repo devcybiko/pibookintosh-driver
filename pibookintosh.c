@@ -5,31 +5,52 @@
 #include "i2c_master.h"
 #include "mcp23017.h"
 #include "pibookintosh.h"
-#include "printf.h"
-#include "pitouch.h"
-#include "pimouse_emu.h"
 
 /* Pin definitions */
 #define LED_PIN           GP25
-#define COL_PINS          {GP6, GP7, GP8, GP9, GP10, GP11, GP12, GP13}
-#define META_PINS         {GP16, GP17, GP18, GP19, GP20, GP21, GP22}
+#define MCP_RESET_PIN     GP4
+#define COL_PINS          {GP14, GP13, GP12, GP10, GP8, GP27, GP7, GP6}
+#define META_PINS         {GP18, GP19, GP15, GP26, GP11, GP9, GP5}
 #define NUM_COLS          8
 #define NUM_META_KEYS     7
+#define NUM_PHYSICAL_ROWS 10
 
-PiTouch touchpad;
-PiMouseEmu mouse;
+#define BLINK_MS 250
+#define ROW_SETTLE_US 1000
+#define MCP_I2C_OUTPUT_TEST 0
+#define MCP_RESET_TEST_INTERVAL_MS 4000
+#define MCP_RESET_TEST_LOW_MS 500
 
 static const pin_t column_pins[NUM_COLS] = COL_PINS;
 static const pin_t meta_pins[NUM_META_KEYS] = META_PINS;
-static matrix_row_t pibookintosh_matrix[MATRIX_ROWS] __attribute__((used));
-static matrix_row_t meta_row = 0;
 
-#define ACTIVE_HIGH true
-#define ACTIVE_LOW false
+#define ACTIVE_HIGH false
+#define ACTIVE_LOW true
 
-/* LED pin definitions on MCP23017 GPIOB */
-#define MCP_LED_POWER     0x04  // GPIOB pin 2
-#define MCP_LED_CAPS      0x08  // GPIOB pin 3
+/* Matrix rows and keyboard LEDs on the MCP23017. */
+#define MCP_LED_POWER     (1 << 6)
+#define MCP_LED_CAPS      (1 << 7)
+#define MCP_LED_TEST      (MCP_LED_POWER | MCP_LED_CAPS)
+#define MCP_ROW_MASK_A    0x1F
+#define MCP_ROW_MASK_B    0xC7
+
+typedef struct {
+    uint8_t gpio_a;
+    uint8_t gpio_b;
+} mcp_row_t;
+
+static const mcp_row_t row_pins[NUM_PHYSICAL_ROWS] = {
+    {.gpio_a = 1 << 4, .gpio_b = 0},
+    {.gpio_a = 1 << 3, .gpio_b = 0},
+    {.gpio_a = 1 << 2, .gpio_b = 0},
+    {.gpio_a = 1 << 1, .gpio_b = 0},
+    {.gpio_a = 1 << 0, .gpio_b = 0},
+    {.gpio_a = 0, .gpio_b = 1 << 0},
+    {.gpio_a = 0, .gpio_b = 1 << 1},
+    {.gpio_a = 0, .gpio_b = 1 << 2},
+    {.gpio_a = 0, .gpio_b = 1 << 6},
+    {.gpio_a = 0, .gpio_b = 1 << 7},
+};
 
 static uint8_t caps_lock_status = 0;
 static uint8_t power_led_status = 0;
@@ -41,7 +62,7 @@ static void _blink_led(void) {
     // Blink LED periodically (unless controlled via HID)
     if (!power_led_hid_controlled) {
         uint32_t elapsed = timer_read32();
-        if ((elapsed / 500) % 2 == 0) {
+        if ((elapsed / BLINK_MS) % 2 == 0) {
             gpio_write_pin_high(LED_PIN);
             pibookintosh_set_power_led(true);
         } else {
@@ -51,25 +72,27 @@ static void _blink_led(void) {
     }
 }
 
-/* Debug: Send string as keyboard events */
-static void debug_send_string(const char *str) {
-    SEND_STRING_DELAY(str, 1);  // 10ms delay between keys
-}
-
 /* Pre-initialization: I2C, MCP23017, and GPIO setup */
 void pibookintosh_pre_init_kb(void) {
+    // Reset the MCP23017, then hold its active-low reset input high.
+    gpio_write_pin_low(MCP_RESET_PIN);
+    gpio_set_pin_output(MCP_RESET_PIN);
+    wait_us(10);
+    gpio_write_pin_high(MCP_RESET_PIN);
+    wait_ms(1);
+
     // Initialize I2C
     i2c_init();
-    
+
+#if !MCP_I2C_OUTPUT_TEST
     // Initialize MCP23017
-    mcp23017_init(ACTIVE_LOW);
+    mcp23017_init(ACTIVE_HIGH);
+    mcp23017_write_data_a(MCP_ROW_MASK_A | power_led_status | caps_lock_status);
+    mcp23017_write_data_b(MCP_ROW_MASK_B);
+#endif
     
     // Initialize pico LED
     gpio_set_pin_output(LED_PIN);
-    
-    pimouse_init(&mouse);
-    pitouch_init(&touchpad, &mouse);
-    pitouch_start(&touchpad);
 }
 
 /* Read column inputs from Pico GPIO */
@@ -102,54 +125,95 @@ void pibookintosh_set_caps_led(bool on) {
 void pibookintosh_matrix_init(void) {
     // Initialize column pins as inputs
     for (uint8_t i = 0; i < NUM_COLS; i++) {
-        gpio_set_pin_input_low(column_pins[i]);
+        gpio_set_pin_input_high(column_pins[i]);
     }
     
-    // Initialize meta-key pins as inputs
+    // Meta keys are active-low switches to a common ground.
     for (uint8_t i = 0; i < NUM_META_KEYS; i++) {
         gpio_set_pin_input_high(meta_pins[i]);
     }
-    
-    // Clear matrix
-    for (uint8_t i = 0; i < MATRIX_ROWS; i++) {
-        pibookintosh_matrix[i] = 0;
-    }
 }
 
-static void _write_row(uint16_t row) {
-    if (row < 8) {
-        // Rows 0-7 use GPIOA
-        mcp23017_write_data_a(1 << row);
-        mcp23017_write_data_b(0x00 | caps_lock_status | power_led_status);
-    } else {
-        // Rows 8-9 use GPIOB (bits 0-1)
-        mcp23017_write_data_a(0x00);
-        mcp23017_write_data_b((1 << (row - 8)) | caps_lock_status | power_led_status);
-    }
+static void _write_row(uint8_t row) {
+    uint8_t rows_a = MCP_ROW_MASK_A & (uint8_t)~row_pins[row].gpio_a;
+    uint8_t rows_b = MCP_ROW_MASK_B & (uint8_t)~row_pins[row].gpio_b;
+
+    mcp23017_write_data_a(rows_a | power_led_status | caps_lock_status);
+    mcp23017_write_data_b(rows_b);
 }
 
 /* Matrix scan */
-uint8_t pibookintosh_matrix_scan(void) {
+bool pibookintosh_matrix_scan(matrix_row_t current_matrix[]) {
+#if MCP_I2C_OUTPUT_TEST
+    static uint32_t last_toggle = 0;
+    static uint32_t last_reset = 0;
+    static bool phase = false;
+
+    (void)current_matrix;
+
+    if (timer_elapsed32(last_reset) >= MCP_RESET_TEST_INTERVAL_MS) {
+        gpio_write_pin_low(MCP_RESET_PIN);
+        gpio_write_pin_low(LED_PIN);
+        wait_ms(MCP_RESET_TEST_LOW_MS);
+        gpio_write_pin_high(MCP_RESET_PIN);
+        wait_ms(1);
+
+        uint8_t outputs = 0x00;
+        i2c_write_register(MCP23017_ADDR, MCP23017_IODIRA, &outputs, 1, 10);
+        i2c_write_register(MCP23017_ADDR, MCP23017_IODIRB, &outputs, 1, 10);
+        last_reset = timer_read32();
+    }
+
+    if (timer_elapsed32(last_toggle) >= 500) {
+        last_toggle = timer_read32();
+        phase = !phase;
+
+        uint8_t pattern = phase ? 0xAA : 0x55;
+        uint8_t outputs = 0x00;
+        bool configured =
+            i2c_write_register(MCP23017_ADDR, MCP23017_IODIRA, &outputs, 1, 10) == I2C_STATUS_SUCCESS &&
+            i2c_write_register(MCP23017_ADDR, MCP23017_IODIRB, &outputs, 1, 10) == I2C_STATUS_SUCCESS;
+        bool written =
+            i2c_write_register(MCP23017_ADDR, MCP23017_OLATA, &pattern, 1, 10) == I2C_STATUS_SUCCESS &&
+            i2c_write_register(MCP23017_ADDR, MCP23017_OLATB, &pattern, 1, 10) == I2C_STATUS_SUCCESS;
+
+        uint8_t readback_a = 0;
+        uint8_t readback_b = 0;
+        bool readback_ok =
+            i2c_read_register(MCP23017_ADDR, MCP23017_OLATA, &readback_a, 1, 10) == I2C_STATUS_SUCCESS &&
+            i2c_read_register(MCP23017_ADDR, MCP23017_OLATB, &readback_b, 1, 10) == I2C_STATUS_SUCCESS &&
+            readback_a == pattern && readback_b == pattern;
+
+        gpio_write_pin(LED_PIN, configured && written && readback_ok && phase);
+    }
+
+    return false;
+#else
     bool changed = false;
+
+    // Update the power LED blink state before driving the MCP so every row
+    // write in this scan uses a consistent LED state.
+    _blink_led();
+
     // Scan each row
-    for (uint8_t row = 0; row < MATRIX_ROWS; row++) {
+    for (uint8_t row = 0; row < NUM_PHYSICAL_ROWS; row++) {
         // Activate row via MCP23017
         _write_row(row);
         
         // Small delay for settling
-        wait_us(30);
+        wait_us(ROW_SETTLE_US);
         
         // Read columns
         matrix_row_t cols = _read_cols(ACTIVE_HIGH);
         
         // Check if state changed
-        if (pibookintosh_matrix[row] != cols) {
-            pibookintosh_matrix[row] = cols;
+        if (current_matrix[row] != cols) {
+            current_matrix[row] = cols;
             changed = true;
         }
     }
 
-    // Scan meta keys into virtual row
+    // Scan active-low meta keys into the virtual row.
     matrix_row_t new_meta = 0;
     for (uint8_t i = 0; i < NUM_META_KEYS; i++) {
         if (!gpio_read_pin(meta_pins[i])) {
@@ -157,31 +221,17 @@ uint8_t pibookintosh_matrix_scan(void) {
         }
     }
     
-    if (meta_row != new_meta) {
-        meta_row = new_meta;
+    if (current_matrix[NUM_PHYSICAL_ROWS] != new_meta) {
+        current_matrix[NUM_PHYSICAL_ROWS] = new_meta;
         changed = true;
     }
 
-    pitouch_task(&touchpad, pitouch_callback);
-    // pitouch_task(&touchpad, pimouse_callback);
-
-    _blink_led();
-
     // Deactivate all rows
-    mcp23017_write_data_a(0x00);
-    mcp23017_write_data_b(0x00 | caps_lock_status | power_led_status);
+    mcp23017_write_data_a(MCP_ROW_MASK_A | power_led_status | caps_lock_status);
+    mcp23017_write_data_b(MCP_ROW_MASK_B);
     
     return changed;
-}
-
-/* Get matrix row */
-uint8_t pibookintosh_matrix_get_row(uint8_t row) {
-    if (row < MATRIX_ROWS - 1) {
-        return pibookintosh_matrix[row];
-    } else if (row == MATRIX_ROWS - 1) {
-        return meta_row;
-    }
-    return 0;
+#endif
 }
 
 /* Raw HID handler for LED control */

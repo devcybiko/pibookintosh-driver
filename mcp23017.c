@@ -36,10 +36,10 @@ uint8_t mcp23017_read(uint8_t reg) {
 /* Initialize MCP23017 */
 void mcp23017_init(bool invert) {
     inverted = invert;                      
-    // Set GPIOA as all outputs (rows 0-7)
+    // GPIOA drives rows 0-4 and both keyboard LEDs.
     mcp23017_write(MCP23017_IODIRA, 0x00);
     
-    // Set GPIOB as all outputs (rows 8-9, LEDs)
+    // GPIOB drives rows 5-9.
     mcp23017_write(MCP23017_IODIRB, 0x00);
     
     // Disable pull-ups on all pins

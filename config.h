@@ -12,12 +12,10 @@
 #define MATRIX_COLS 8
 
 /* I2C settings for MCP23017 */
-#define I2C_DRIVER I2CD1
-#define I2C1_SDA_PIN GP26
-#define I2C1_SCL_PIN GP27
-
-/* UART settings for Synaptics TM41T touchpad */
-#define UART0_TX_PIN GP0
-#define UART0_RX_PIN GP1
-
-#define FORCE_NKRO
+#define I2C_DRIVER I2CD0
+#define I2C1_SDA_PIN GP20
+#define I2C1_SCL_PIN GP21
+/* Slow the bus and rely on the RP default PAL mode, which enables the
+ * internal pull-ups (PAL_RP_PAD_PUE). Overriding the PAL mode with a bare
+ * PAL_MODE_ALTERNATE_I2C drops the pull-up and stalls the bus. */
+#define I2C1_CLOCK_SPEED 100000

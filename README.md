@@ -2,6 +2,8 @@
 
 *Keyboard driver for classic 1999 iBook keyboard on RPi Pico*
 
+* NOTE: This was compiled for the RP2350 (Pico-2). As such we used git@github.com:emolitor/qmk_firmware.git
+
 * Keyboard Maintainer: [Gregory Smith](https://github.com/devcybiko)
 * Hardware Supported: Raspberry Pi Pico with iBook keyboard matrix
 * Hardware Availability: Custom handwired prototype
@@ -102,3 +104,16 @@ Enter the bootloader in 3 ways:
 |  6   |        |      |       |  │ | 5 | CMD | GP-15 | RPI-20
 |  4   |        |      |       |  │ | 3 | OPT | GP-19 | RPI-25
 |  2   |        |      |       |  │ | 1 | FN | GP-18 | RPI-24
+
+## I2C Selection
+
+* I2C0 is used for the I2C connection to MCP23017 and the trackpad
+* GP20 and GP21 are wired for I2C control
+* It is id 0x20
+* The ~RESET pin is wired to GP-4 (active low)
+
+## TPS65 Trackpad
+
+* The trackpad is the TPS65 which is a multitouch trackpad that is the same dimensions as the original iBook touch pad
+* It uses I2C and is wired to the same bus as the MCP23017
+* The I2C address is 0x74

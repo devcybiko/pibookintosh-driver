@@ -5,14 +5,14 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include "matrix.h"
 
 /* Keyboard pre-initialization */
 void pibookintosh_pre_init_kb(void);
 
 /* Matrix helpers needed by callbacks */
 void pibookintosh_matrix_init(void);
-uint8_t pibookintosh_matrix_scan(void);
-uint8_t pibookintosh_matrix_get_row(uint8_t row);
+bool pibookintosh_matrix_scan(matrix_row_t current_matrix[]);
 uint8_t pibookintosh_get_mods(void);
 
 /* LED helpers */

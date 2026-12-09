@@ -1,23 +1,17 @@
 # MCU name
-MCU = RP2040
+MCU = RP2350
 
 # Bootloader selection
-BOOTLOADER = rp2040
+BOOTLOADER = rp2350
 
 # Enable custom matrix scanning
-CUSTOM_MATRIX = yes
+CUSTOM_MATRIX = lite
 
 # Enable I2C driver
 I2C_DRIVER_REQUIRED = yes
 
-# Enable UART for touchpad
-UART_DRIVER_REQUIRED = yes
-
-# Enable mouse support
-MOUSE_ENABLE = yes
-
 # Project specific files
-SRC += mcp23017.c qmk_callbacks.c pitouch.c pimouse_emu.c
+SRC += pibookintosh.c mcp23017.c qmk_callbacks.c
 
 EXTRAKEY_ENABLE = yes
 RAW_ENABLE = yes
